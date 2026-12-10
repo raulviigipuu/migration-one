@@ -3,13 +3,20 @@ package dev.migrationone.migration;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.ResourcePatternResolver;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
@@ -18,6 +25,12 @@ class MigrationServiceIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private MigrationExecutor migrationExecutor;
+
+    @Autowired
+    private ResourcePatternResolver resourcePatternResolver;
 
     @Test
     void testMigrationHistoryTable() {
@@ -76,16 +89,62 @@ class MigrationServiceIntegrationTest {
     }
 
     @Test
-    void testIgnoredMigrationFileIsNotExecuted() {
+    void testIgnoredMigrationFileIsNotExecuted() throws IOException {
         String ignoredFileName = "2024-03-13_ignored.sql";
 
-        Integer count = jdbcTemplate.queryForObject("""
+        // Confirm the ignored file is actually discovered on the test classpath
+        Resource[] resources = resourcePatternResolver.getResources(MigrationService.DEFAULT_MIGRATIONS_LOCATION);
+        boolean discovered = Arrays.stream(resources)
+                .map(Resource::getFilename)
+                .anyMatch(ignoredFileName::equals);
+        assertTrue(discovered, "Ignored migration file should be present on the test classpath");
+
+        Integer historyCount = jdbcTemplate.queryForObject("""
             SELECT COUNT(*)
             FROM migration_history
             WHERE migration_file = ?
             """, Integer.class, ignoredFileName);
+        assertFalse(historyCount != null && historyCount > 0,
+                "Ignored migration file " + ignoredFileName + " should not be executed");
 
-        // Assert that this file is not present in the migration history table
-        assertFalse(count != null && count > 0, "Ignored migration file " + ignoredFileName + " should not be executed");
+        Integer tableCount = jdbcTemplate.queryForObject("""
+            SELECT COUNT(*)
+            FROM INFORMATION_SCHEMA.TABLES
+            WHERE TABLE_SCHEMA = 'PUBLIC'
+            AND TABLE_NAME = 'SHOULD_NOT_EXIST'
+            """, Integer.class);
+        assertEquals(0, tableCount, "Table from ignored migration should not exist");
+    }
+
+    @Test
+    void testFailedMigrationRollsBack() {
+        String failingFileName = "2024-03-14_failing.sql";
+        String failingSql = """
+            INSERT INTO person (name, age, email) VALUES ('Rollback Test', 30, 'rollback@example.com');
+            THIS IS NOT VALID SQL;
+            """;
+
+        Resource failingMigration = new ByteArrayResource(failingSql.getBytes(StandardCharsets.UTF_8)) {
+            @Override
+            public String getFilename() {
+                return failingFileName;
+            }
+        };
+
+        assertThrows(RuntimeException.class, () -> migrationExecutor.applyMigration(failingMigration));
+
+        Integer personCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM person WHERE email = ?",
+                Integer.class,
+                "rollback@example.com"
+        );
+        assertEquals(0, personCount, "DML from failed migration should be rolled back");
+
+        Integer historyCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM migration_history WHERE migration_file = ?",
+                Integer.class,
+                failingFileName
+        );
+        assertEquals(0, historyCount, "Failed migration should not be recorded in migration_history");
     }
 }

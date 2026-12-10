@@ -1,0 +1,3 @@
+CREATE TABLE should_not_exist (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY
+);
