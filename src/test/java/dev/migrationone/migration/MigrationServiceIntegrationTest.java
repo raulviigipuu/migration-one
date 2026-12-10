@@ -1,5 +1,7 @@
 package dev.migrationone.migration;
 
+import dev.migrationone.entity.MigrationHistory;
+import dev.migrationone.entity.Person;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -146,5 +148,55 @@ class MigrationServiceIntegrationTest {
                 failingFileName
         );
         assertEquals(0, historyCount, "Failed migration should not be recorded in migration_history");
+    }
+
+    @Test
+    void testReapplyingMigrationIsIdempotent() throws IOException {
+        Resource alreadyApplied = resourcePatternResolver.getResource("classpath:migrations/2024-01-16_add_column.sql");
+
+        migrationExecutor.applyMigration(alreadyApplied);
+
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM migration_history WHERE migration_file = ?",
+                Integer.class,
+                "2024-01-16_add_column.sql"
+        );
+        assertEquals(1, count, "Already applied migration should not be executed or recorded twice");
+    }
+
+    @Test
+    void testEntityRecordsMapFromMigratedTables() {
+        List<MigrationHistory> history = jdbcTemplate.query(
+                "SELECT id, migration_file, executed_at FROM migration_history ORDER BY id",
+                (rs, rowNum) -> new MigrationHistory(
+                        rs.getLong("id"),
+                        rs.getString("migration_file"),
+                        rs.getTimestamp("executed_at").toLocalDateTime()
+                )
+        );
+        assertEquals(2, history.size());
+        assertEquals("2024-01-15_initial _schema.sql", history.getFirst().migrationFile());
+
+        jdbcTemplate.update(
+                "INSERT INTO person (name, age, email) VALUES (?, ?, ?)",
+                "Alice", 28, "alice@example.com"
+        );
+        try {
+            Person person = jdbcTemplate.queryForObject(
+                    "SELECT id, name, age, email FROM person WHERE email = ?",
+                    (rs, rowNum) -> new Person(
+                            rs.getLong("id"),
+                            rs.getString("name"),
+                            rs.getInt("age"),
+                            rs.getString("email")
+                    ),
+                    "alice@example.com"
+            );
+            assertEquals("Alice", person.name());
+            assertEquals(28, person.age());
+            assertEquals("alice@example.com", person.email());
+        } finally {
+            jdbcTemplate.update("DELETE FROM person WHERE email = ?", "alice@example.com");
+        }
     }
 }
