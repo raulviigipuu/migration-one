@@ -1,18 +1,5 @@
 package dev.migrationone.migration;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InOrder;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.core.io.Resource;
-import org.springframework.core.io.support.ResourcePatternResolver;
-import org.springframework.jdbc.core.JdbcTemplate;
-
-import java.io.IOException;
-
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.contains;
@@ -21,6 +8,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+
+import java.io.IOException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.ResourcePatternResolver;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 @ExtendWith(MockitoExtension.class)
 class MigrationServiceTest {
@@ -34,9 +32,6 @@ class MigrationServiceTest {
     @Mock
     private MigrationExecutor migrationExecutor;
 
-    @Mock
-    private ApplicationReadyEvent applicationReadyEvent;
-
     private MigrationService migrationService;
 
     @BeforeEach
@@ -45,19 +40,28 @@ class MigrationServiceTest {
                 jdbcTemplate,
                 resourcePatternResolver,
                 migrationExecutor,
-                MigrationService.DEFAULT_MIGRATIONS_LOCATION
+                MigrationService.DEFAULT_MIGRATIONS_LOCATION,
+                true
         );
     }
 
     @Test
-    void initCreatesMigrationHistoryTable() {
-        migrationService.init();
+    void migrateDoesNothingWhenDisabled() {
+        MigrationService disabled = new MigrationService(
+                jdbcTemplate,
+                resourcePatternResolver,
+                migrationExecutor,
+                MigrationService.DEFAULT_MIGRATIONS_LOCATION,
+                false
+        );
 
-        verify(jdbcTemplate).execute(contains("CREATE TABLE IF NOT EXISTS migration_history"));
+        disabled.migrate();
+
+        verifyNoInteractions(jdbcTemplate, resourcePatternResolver, migrationExecutor);
     }
 
     @Test
-    void onApplicationEventFiltersAndSortsValidSqlMigrations() throws IOException {
+    void migrateCreatesHistoryTableAndFiltersAndSortsValidSqlMigrations() throws IOException {
         Resource second = mockResource("2024-02-01_second.sql", true);
         Resource first = mockResource("2024-01-01_first.sql", true);
         Resource ignored = mockResource("2024-03-01_skip_ignored.sql", true);
@@ -68,7 +72,10 @@ class MigrationServiceTest {
         when(resourcePatternResolver.getResources(MigrationService.DEFAULT_MIGRATIONS_LOCATION))
                 .thenReturn(new Resource[]{second, ignored, nonSql, nullName, unreadable, first});
 
-        migrationService.onApplicationEvent(applicationReadyEvent);
+        migrationService.migrate();
+
+        verify(jdbcTemplate).execute(contains("CREATE TABLE IF NOT EXISTS migration_history"));
+        verify(jdbcTemplate).execute(contains("uk_migration_history_file"));
 
         InOrder inOrder = inOrder(migrationExecutor);
         inOrder.verify(migrationExecutor).applyMigration(first);
@@ -77,13 +84,13 @@ class MigrationServiceTest {
     }
 
     @Test
-    void onApplicationEventWrapsIOExceptionInRuntimeException() throws IOException {
+    void migrateWrapsIOExceptionInRuntimeException() throws IOException {
         when(resourcePatternResolver.getResources(MigrationService.DEFAULT_MIGRATIONS_LOCATION))
                 .thenThrow(new IOException("disk failure"));
 
         RuntimeException exception = assertThrows(
                 RuntimeException.class,
-                () -> migrationService.onApplicationEvent(applicationReadyEvent)
+                () -> migrationService.migrate()
         );
 
         assertInstanceOf(IOException.class, exception.getCause());

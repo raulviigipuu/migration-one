@@ -11,9 +11,10 @@ A minimal, self-contained **Java 25 + Spring Boot** demo showing how to build ha
 
 ## How It Works
 
-1. **Tracking table setup (`MigrationService.init`):** On startup (`@PostConstruct`), creates a `migration_history` table (`id`, `migration_file`, `executed_at`) if it does not already exist.
-2. **Classpath discovery (`MigrationService.onApplicationEvent`):** Once the application is ready (`ApplicationReadyEvent`), scans `classpath:migrations/**/*.sql` (configurable via `migrations.location`), skips files ending in `_ignored.sql`, and sorts the remaining scripts lexicographically by filename.
-3. **Transactional execution (`MigrationExecutor.applyMigration`):** For each script not yet recorded in `migration_history`, executes the SQL and inserts a history row inside a `@Transactional` boundary on a separate Spring bean (avoiding `@Transactional` self-invocation).
+1. **Startup execution (`MigrationService.migrate`):** Runs during Spring context startup (`@PostConstruct`), before the web server accepts requests. A failing migration stops startup instead of leaving the app on a half-migrated database. Set `migrations.enabled=false` to disable the runner when another tool owns the schema.
+2. **Tracking table setup:** Creates `migration_history` (`id`, `migration_file`, `checksum`, `executed_at`) with a unique index on `migration_file` if it does not already exist.
+3. **Classpath discovery:** Scans `classpath:migrations/**/*.sql` (configurable via `migrations.location`), skips files ending in `_ignored.sql`, and sorts the remaining scripts lexicographically by filename.
+4. **Transactional execution & SHA-256 checksums (`MigrationExecutor.applyMigration`):** For each unapplied script, executes the SQL and records its SHA-256 checksum (with CRLF normalised to LF) and UTC timestamp from the injected `Clock` inside a `@Transactional` boundary on a separate Spring bean. If an already-applied script is later edited, startup fails and names the modified file.
 
 ### Project Layout
 
@@ -146,6 +147,5 @@ This demo triggers migrations on `ApplicationReadyEvent` (after the Spring conte
 This project is designed to stay small and readable. For production systems with more complex needs, consider adding these features—or graduating to **Flyway** or **Liquibase**:
 
 - **Multi-instance locking:** Running multiple app replicas simultaneously can race on unapplied migrations unless guarded by a database lock (e.g., PostgreSQL advisory lock or a lock table).
-- **Checksums:** Storing a SHA-256 hash of each script in `migration_history` detects if an already-applied migration file was accidentally edited.
 - **DDL transactions:** Not all databases support transactional DDL (e.g., MySQL/H2 implicitly commit DDL statements), so a failed mid-script DDL change may require manual cleanup.
 - **Down/rollback migrations:** Only forward migrations are supported.

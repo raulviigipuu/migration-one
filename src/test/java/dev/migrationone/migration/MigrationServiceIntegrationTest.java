@@ -167,15 +167,17 @@ class MigrationServiceIntegrationTest {
     @Test
     void testEntityRecordsMapFromMigratedTables() {
         List<MigrationHistory> history = jdbcTemplate.query(
-                "SELECT id, migration_file, executed_at FROM migration_history ORDER BY id",
+                "SELECT id, migration_file, checksum, executed_at FROM migration_history ORDER BY id",
                 (rs, rowNum) -> new MigrationHistory(
                         rs.getLong("id"),
                         rs.getString("migration_file"),
+                        rs.getString("checksum"),
                         rs.getTimestamp("executed_at").toLocalDateTime()
                 )
         );
         assertEquals(2, history.size());
         assertEquals("2024-01-15_initial _schema.sql", history.getFirst().migrationFile());
+        assertEquals(64, history.getFirst().checksum().length());
 
         jdbcTemplate.update(
                 "INSERT INTO person (name, age, email) VALUES (?, ?, ?)",
